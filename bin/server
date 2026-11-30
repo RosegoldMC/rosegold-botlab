@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -f .env ]]; then set -a; source .env; set +a; fi
+
+# LAB_REMOTE=user@host runs the server there; a local tunnel keeps it at 127.0.0.1:${LAB_PORT:-25565}.
+remote=${LAB_REMOTE:-}
+remote_dir=${LAB_REMOTE_DIR:-rosegold-botlab-server}
+remote_port=${LAB_REMOTE_PORT:-25575}
+local_port=${LAB_PORT:-25565}
+
+dc() {
+  if [[ -n $remote ]]; then
+    ssh "$remote" "cd $remote_dir && LAB_PORT=$remote_port docker compose $(printf '%q ' "$@")"
+  else
+    docker compose "$@"
+  fi
+}
+
+dk() {
+  if [[ -n $remote ]]; then ssh "$remote" "docker $(printf '%q ' "$@")"; else docker "$@"; fi
+}
+
+tunnel_pid() {
+  pgrep -f "ssh .*-L 127.0.0.1:$local_port:127.0.0.1:$remote_port $remote" | head -1 || true
+}
+
+tunnel_up() {
+  [[ -n $remote && -z $(tunnel_pid) ]] || return 0
+  ssh -fN -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+    -L "127.0.0.1:$local_port:127.0.0.1:$remote_port" "$remote"
+  echo "tunnel 127.0.0.1:$local_port -> $remote 127.0.0.1:$remote_port"
+}
+
+tunnel_down() {
+  local pid
+  pid=$(tunnel_pid)
+  [[ -z $pid ]] || kill "$pid"
+}
+
+wait_healthy() {
+  local deadline=$((SECONDS + ${LAB_SERVER_TIMEOUT:-300}))
+  while ((SECONDS < deadline)); do
+    local id state
+    id=$(dc ps -q mc)
+    state=$(dk inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null || echo starting)
+    if [[ $state == healthy ]]; then
+      echo "server healthy after ${SECONDS}s"
+      return 0
+    fi
+    sleep 3
+  done
+  echo "server not healthy within ${LAB_SERVER_TIMEOUT:-300}s" >&2
+  dc logs --tail 40 mc >&2
+  return 1
+}
+
+case "${1:-}" in
+  up)
+    if [[ -n $remote ]]; then
+      ssh "$remote" "mkdir -p $remote_dir/server/data"
+      scp -q docker-compose.yml "$remote:$remote_dir/docker-compose.yml"
+      scp -q server/ops.json "$remote:$remote_dir/server/data/ops.json"
+    fi
+    if [[ -n $(dc ps -q mc 2>/dev/null) ]]; then
+      echo "server already running; waiting for health"
+      wait_healthy
+      tunnel_up
+      exit
+    fi
+    if [[ -z $remote ]]; then
+      mkdir -p server/data
+      cp server/ops.json server/data/ops.json
+    fi
+    dc up -d
+    wait_healthy
+    tunnel_up
+    ;;
+  down) dc down; tunnel_down ;;
+  tunnel) tunnel_up ;;
+  logs) shift; dc logs "${@:---tail=100}" mc ;;
+  status)
+    id=$(dc ps -q mc)
+    if [[ -z $id ]]; then echo "stopped"; exit 1; fi
+    dk inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$id"
+    ;;
+  rcon) shift; dc exec -T mc rcon-cli "$@" ;;
+  version)
+    id=$(dc ps -q mc)
+    if [[ -z $id ]]; then echo "stopped" >&2; exit 1; fi
+    version=$(dc logs --no-log-prefix mc 2>/dev/null | sed -n 's/.*Starting minecraft server version \(.*\)$/\1/p' | tail -1 | tr -d '\r')
+    if [[ -z $version ]]; then echo "unknown (no startup line in the logs)" >&2; exit 1; fi
+    echo "$version"
+    ;;
+  *) echo "usage: bin/server up|down|tunnel|logs|status|version|rcon <command>" >&2; exit 2 ;;
+esac

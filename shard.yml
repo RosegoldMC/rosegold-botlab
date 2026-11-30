@@ -1,0 +1,13 @@
+name: rosegold-botlab
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+
+targets:
+  bot:
+    main: src/bot.cr
+
+dependencies:
+  rosegold-civmc:
+    github: RosegoldMC/civmc.cr
+    commit: 29990c993248136acf2255e07eef9021d90eb008

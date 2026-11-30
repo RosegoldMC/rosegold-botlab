@@ -1,0 +1,46 @@
+{
+  "unit": "USD per million tokens",
+  "notes": [
+    "Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (Model pricing, Long context pricing), accessed 2026-11-28. Standard tier, global routing; batch, fast mode and inference_geo=us are not modeled.",
+    "xAI: https://docs.x.ai/docs/models, accessed 2026-11-29; grok-4.7 lists no cache-write price, so writes are priced as input. Some transcripts name the model grok-4.7-build, priced the same. Above 200k prompt tokens the whole request bills at the long-context rate.",
+    "DeepSeek: https://api-docs.deepseek.com/quick_start/pricing, accessed 2026-11-29; off-peak rates (all weekend hours and weekdays outside 01-04 and 06-10 UTC; peak is double). No cache-write price, so writes are priced as cache misses. Transcripts may name the model deepseek-v4.1-flash or go-deepseek-v4.1-flash.",
+    "OpenAI: https://developers.openai.com/api/docs/pricing (Standard tier), accessed 2026-11-28 (gpt-6.2-sol and gpt-6.2-astra added 2026-11-29). Prices assume OpenAI API billing. cache_write_5m holds the 30-minute write price and cache_write_1h the 12-hour price.",
+    "long_context applies per request when input + cache write + cache read tokens exceed threshold_tokens.",
+    "A model missing here, or with \"unknown\": true, is reported with tokens and cost n/a."
+  ],
+  "models": {
+    "claude-haiku-5-5": {
+      "input": 0.10, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01, "output": 0.50,
+      "long_context": {"threshold_tokens": 100000, "input": 0.50, "cache_write_5m": 0.625, "cache_write_1h": 1.00, "cache_read": 0.05, "output": 2.50}
+    },
+    "claude-sonnet-5-5": {"input": 2.00, "cache_write_5m": 2.50, "cache_write_1h": 4.00, "cache_read": 0.10, "output": 10.00},
+    "claude-opus-5-5": {"input": 4.00, "cache_write_5m": 5.00, "cache_write_1h": 8.00, "cache_read": 0.20, "output": 20.00},
+    "claude-fable-5-2": {"input": 8.00, "cache_write_5m": 10.00, "cache_write_1h": 16.00, "cache_read": 0.20, "output": 40.00},
+    "gpt-6-luna": {
+      "input": 0.10, "cache_write_5m": 0.125, "cache_write_1h": 0.25, "cache_read": 0.01, "output": 0.50,
+      "long_context": {"threshold_tokens": 272000, "input": 0.20, "cache_write_5m": 0.25, "cache_write_1h": 0.50, "cache_read": 0.02, "output": 0.75}
+    },
+    "gpt-6.1-terra": {
+      "input": 1.00, "cache_write_5m": 1.25, "cache_write_1h": 2.50, "cache_read": 0.05, "output": 5.00,
+      "long_context": {"threshold_tokens": 272000, "input": 2.00, "cache_write_5m": 2.50, "cache_write_1h": 5.00, "cache_read": 0.10, "output": 7.50}
+    },
+    "gpt-6.2-sol": {
+      "input": 2.00, "cache_write_5m": 2.50, "cache_write_1h": 5.00, "cache_read": 0.10, "output": 10.00,
+      "long_context": {"threshold_tokens": 272000, "input": 4.00, "cache_write_5m": 5.00, "cache_write_1h": 10.00, "cache_read": 0.20, "output": 15.00}
+    },
+    "gpt-6.2-astra": {
+      "input": 8.00, "cache_write_5m": 10.00, "cache_write_1h": 20.00, "cache_read": 0.40, "output": 40.00,
+      "long_context": {"threshold_tokens": 272000, "input": 16.00, "cache_write_5m": 20.00, "cache_write_1h": 40.00, "cache_read": 0.80, "output": 60.00}
+    },
+    "grok-4.7": {
+      "input": 2.00, "cache_write_5m": 2.00, "cache_write_1h": 2.00, "cache_read": 0.50, "output": 6.00,
+      "long_context": {"threshold_tokens": 200000, "input": 4.00, "cache_write_5m": 4.00, "cache_write_1h": 4.00, "cache_read": 1.00, "output": 12.00}
+    },
+    "grok-4.7-build": {
+      "input": 2.00, "cache_write_5m": 2.00, "cache_write_1h": 2.00, "cache_read": 0.50, "output": 6.00,
+      "long_context": {"threshold_tokens": 200000, "input": 4.00, "cache_write_5m": 4.00, "cache_write_1h": 4.00, "cache_read": 1.00, "output": 12.00}
+    },
+    "deepseek-v4.1-flash": {"input": 0.15, "cache_write_5m": 0.15, "cache_write_1h": 0.15, "cache_read": 0.003, "output": 0.60},
+    "go-deepseek-v4.1-flash": {"input": 0.15, "cache_write_5m": 0.15, "cache_write_1h": 0.15, "cache_read": 0.003, "output": 0.60}
+  }
+}

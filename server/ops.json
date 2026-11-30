@@ -1,0 +1,50 @@
+[
+  {
+    "uuid": "d1454e15-03de-32f2-a4ab-4c27a96b7abb",
+    "name": "labadmin0",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "5fb35ac1-e37b-35ec-9331-a4c2095275c1",
+    "name": "labadmin1",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "6baf4092-0de9-3b79-986f-56cb1897d417",
+    "name": "labadmin2",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "161c6315-70e2-3192-a08e-bad675f759ef",
+    "name": "labadmin3",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "7e923f0c-5563-3a6d-8b79-cca5a936f205",
+    "name": "labadmin4",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "e3f11ea8-2ab9-395f-9cc8-341d1997b65a",
+    "name": "labadmin5",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "4b226680-b8f3-3748-871d-c2bd630c28dc",
+    "name": "labadmin6",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  },
+  {
+    "uuid": "d7e1e53a-2f9c-3bf2-973c-c59c4bc82855",
+    "name": "labadmin7",
+    "level": 4,
+    "bypassesPlayerLimit": false
+  }
+]

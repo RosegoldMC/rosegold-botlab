@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+binary="$root/tmp/lab-race"
+mkdir -p "$root/tmp"
+if [[ ! -x $binary ]] || [[ $root/lab/race.cr -nt $binary ]] || [[ $root/lab/race_main.cr -nt $binary ]]; then
+  (cd "$root" && crystal build lab/race_main.cr -o "$binary" >&2)
+fi
+exec "$binary" "$@"

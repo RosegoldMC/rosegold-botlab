@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Run each race lane's final bot several times from a fresh lane reset; report speed and reliability.
+
+usage: bin/bench <race-dir> <out-dir> [--runs 3] [--lanes 1,4,5] [--summary]
+Lanes run in parallel, attempts within a lane one after another. Bench runs use
+--reverify, so they never count against a builder's attempt budget.
+"""
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+
+LOGS_PER_TREE = 5
+
+
+def lane_dirs(race_dir, only):
+    for entry in sorted(os.listdir(race_dir)):
+        slot, _, builder = entry.partition("-")
+        if slot.isdigit() and (not only or int(slot) in only):
+            yield int(slot), builder, os.path.join(race_dir, entry)
+
+
+def verdict_from(stdout):
+    for line in stdout.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "pass" in data or "checks" in data:
+                return data
+    return None
+
+
+def total_logs(path, slot):
+    try:
+        with open(os.path.join(path, "tmp", "lanes", str(slot), "layout.json")) as handle:
+            layout = json.load(handle)
+        return sum(len(row["trees"]) for row in layout["rows"]) * layout.get("trunk_height", LOGS_PER_TREE)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def bench_lane(slot, builder, path, runs, log_path, run_id, lock):
+    for attempt in range(1, runs + 1):
+        env = dict(os.environ, RUN_ID=run_id, BUILDER=builder, RACE_LOG=os.path.join(os.path.dirname(log_path), "bench-race.jsonl"))
+        proc = subprocess.run(["bin/verify", "tree_farm", "--lane", str(slot), "--reverify", "--frames", "0"],
+                              cwd=path, env=env, capture_output=True, text=True)
+        verdict = verdict_from(proc.stdout) or {}
+        logs_total = total_logs(path, slot)
+        remaining = len(verdict.get("logs_remaining") or [])
+        row = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "slot": slot, "builder": builder, "attempt": attempt,
+            "pass": proc.returncode == 0 and verdict.get("pass") is True,
+            "run_s": verdict.get("run_s"),
+            "logs_total": logs_total, "logs_remaining": remaining,
+            "saplings_missing": len(verdict.get("saplings_missing") or []),
+            "bot_exit": verdict.get("bot_exit"), "timed_out": verdict.get("timed_out"),
+            "axe_damage": verdict.get("axe_damage"), "wasted_durability": verdict.get("wasted_durability"),
+            "reasons": [line[6:] for line in proc.stdout.splitlines() if line.startswith("FAIL: ")],
+        }
+        with lock:
+            with open(log_path, "a") as handle:
+                handle.write(json.dumps(row) + "\n")
+            print(f"[bench] slot {slot} {builder} #{attempt}: {'PASS' if row['pass'] else 'FAIL'} run {row['run_s']}s, logs left {remaining}", flush=True)
+
+
+def summarize(log_path):
+    rows = [json.loads(line) for line in open(log_path) if line.strip()]
+    lanes = {}
+    for row in rows:
+        lanes.setdefault((row["slot"], row["builder"]), []).append(row)
+    print(f"{'lane':<22} {'runs':>4} {'pass':>5} {'trees 100%':>10} {'logs cut':>9} {'median s':>9} {'best s':>7} {'worst s':>8} {'stdev':>6} {'wasted dura':>11}")
+    for (slot, builder), items in sorted(lanes.items()):
+        times = [r["run_s"] for r in items if r["pass"] and r["run_s"] is not None]
+        wasted = [r["wasted_durability"] for r in items if r.get("wasted_durability") is not None]
+        full = sum(1 for r in items if r["logs_remaining"] == 0 and r["bot_exit"] is not None)
+        total = sum(r["logs_total"] or 0 for r in items)
+        cut = sum((r["logs_total"] or 0) - r["logs_remaining"] for r in items)
+        fmt = lambda v: "-" if v is None else f"{v:.1f}"
+        print(f"{str(slot) + ' ' + builder:<22} {len(items):>4} {sum(r['pass'] for r in items):>5} {full:>10} "
+              f"{(f'{100 * cut / total:.1f}%' if total else '-'):>9} {fmt(statistics.median(times) if times else None):>9} "
+              f"{fmt(min(times) if times else None):>7} {fmt(max(times) if times else None):>8} {fmt(statistics.stdev(times) if len(times) > 1 else None):>6} {fmt(statistics.mean(wasted) if wasted else None):>11}")
+    print("\nrun_s is GO until the bot prints DONE (or exits); only passing runs count toward the times.")
+    print("wasted dura is the mean axe damage beyond one point per log cut (leaves, dirt, misses).")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("race_dir")
+    parser.add_argument("out_dir")
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--lanes", default="")
+    parser.add_argument("--summary", action="store_true", help="only print the summary of an existing bench.jsonl")
+    args = parser.parse_args()
+    log_path = os.path.join(args.out_dir, "bench.jsonl")
+    if args.summary:
+        summarize(log_path)
+        return
+    os.makedirs(args.out_dir, exist_ok=True)
+    only = {int(x) for x in args.lanes.split(",") if x.strip()}
+    run_id = "bench-" + os.path.basename(os.path.normpath(args.race_dir))
+    for _, _, path in lane_dirs(args.race_dir, only):
+        subprocess.run(["git", "-C", path, "restore", "--source=HEAD", "--", "bin/verify", "lab/snap.mjs"], check=True)
+    lock = threading.Lock()
+    threads = [threading.Thread(target=bench_lane, args=(slot, builder, path, args.runs, log_path, run_id, lock))
+               for slot, builder, path in lane_dirs(args.race_dir, only)]
+    if not threads:
+        sys.exit("no lane worktrees found")
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    summarize(log_path)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Render lab/harness-prompt.md for one builder lane of a race made by bin/race-setup."""
+import argparse
+import os
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+p = argparse.ArgumentParser()
+p.add_argument("--run", required=True, help="run id given to bin/race-setup")
+p.add_argument("--lane", type=int, required=True, help="slot 0-7")
+p.add_argument("--id", required=True, help="lane id given to bin/race-setup, e.g. haiku")
+p.add_argument("--name", required=True, help="display name, e.g. Haiku")
+p.add_argument("--challenge", default="tree_farm")
+p.add_argument("--round", type=int, default=1)
+p.add_argument("--rounds", type=int, default=3)
+p.add_argument("--attempts", type=int, default=8)
+p.add_argument("--skill-dir", required=True, help="the rosegold-skills build-bot skill directory")
+p.add_argument("--race-root", default=str(ROOT) + "-race")
+p.add_argument("--race-log", help="default: tmp/bakeoff/<run>/race.jsonl in this checkout")
+p.add_argument("--feedback", default="")
+a = p.parse_args()
+
+wt = f"{a.race_root}/{a.run}/{a.lane}-{a.id}"
+if any(c.isspace() for c in wt + a.skill_dir + (a.race_log or "") + str(ROOT)):
+    p.error("paths must not contain whitespace; the prompt uses them unquoted in shell commands")
+race_log = os.path.abspath(os.path.expanduser(a.race_log)) if a.race_log else str(ROOT / "tmp/bakeoff" / a.run / "race.jsonl")
+verify = (f"cd {wt} && RUN_ID={a.run} BUILDER={a.id} RACE_LOG={race_log} "
+          f"ATTEMPT_LIMIT={a.attempts} bin/verify {a.challenge} --lane {a.lane}")
+feedback = ""
+if a.feedback:
+    feedback = (f"\nThe previous round ended without an independent PASS. {a.feedback}\n"
+                "Continue from the code already in src/.")
+
+task = (ROOT / f"challenges/{a.challenge}/PROMPT.md").read_text()
+if "{{START}}" in task:
+    start = f"{(a.lane % 2) * 32 + 2} -60 {(a.lane // 2) * 13 + 4}"
+    (pathlib.Path(wt) / f"challenges/{a.challenge}/PROMPT.md").write_text(task.replace("{{START}}", start))
+
+text = (ROOT / "lab/harness-prompt.md").read_text()
+for key, value in {
+    "WT": wt, "NAME": a.name, "LANE": str(a.lane), "CHALLENGE": a.challenge,
+    "SKILL_DIR": a.skill_dir, "ATTEMPTS": str(a.attempts), "VERIFY": verify,
+    "ROUND": str(a.round), "ROUNDS": str(a.rounds), "FEEDBACK": feedback,
+}.items():
+    text = text.replace("{{" + key + "}}", value)
+assert "{{" not in text, "unfilled placeholder"
+print(text, end="")

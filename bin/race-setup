@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+usage() {
+  echo "usage: bin/race-setup <run> <out-dir> <lane=builder>..." >&2
+  echo "  lane: a slot 0-7, lane0-lane7, or haiku sonnet luna terra sol opus terra-b reference grok" >&2
+  exit 2
+}
+fail() {
+  echo "race-setup: $*" >&2
+  exit 1
+}
+
+[[ $# -ge 3 ]] || usage
+run=$1
+out=$2
+shift 2
+race_dir="${RACE_ROOT:-$root-race}/$run"
+expected_version="${MC_VERSION:-26.1}"
+
+slot_of() {
+  case $1 in
+    [0-7]) echo "$1" ;;
+    lane[0-7]) echo "${1#lane}" ;;
+    haiku) echo 0 ;;
+    sonnet) echo 1 ;;
+    luna) echo 2 ;;
+    terra) echo 3 ;;
+    sol) echo 4 ;;
+    opus) echo 5 ;;
+    terra-b) echo 6 ;;
+    reference | grok) echo 7 ;;
+  esac
+}
+slots=()
+builders=()
+paths=()
+for spec in "$@"; do
+  [[ $spec == *=* ]] || usage
+  lane=${spec%%=*}
+  builder=${spec#*=}
+  slot=$(slot_of "$lane")
+  [[ -n $slot ]] || fail "unknown lane '$lane'"
+  [[ -n $builder ]] || fail "missing builder for lane '$lane'"
+  for used in "${slots[@]:-}"; do [[ $used != "$slot" ]] || fail "slot $slot used twice"; done
+  for used in "${builders[@]:-}"; do [[ $used != "$builder" ]] || fail "builder $builder used twice (usernames would collide)"; done
+  path="$race_dir/$slot-$builder"
+  [[ ! -e $path ]] || fail "$path already exists"
+  slots+=("$slot")
+  builders+=("$builder")
+  paths+=("$path")
+done
+
+bin/server up >&2
+version=$(bin/server version)
+[[ $version == "$expected_version" ]] || fail "server runs Minecraft $version, expected $expected_version"
+[[ -d node_modules ]] || fail "run npm ci in $root first"
+
+head=$(git rev-parse HEAD)
+mkdir -p "$out" "$race_dir"
+
+hide_sources() {
+  if [[ -d lab ]]; then
+    find lab ! -type d ! -path 'lab/snap.mjs' ! -path 'lab/peek.mjs' ! -path 'lab/watch.mjs' -delete
+  fi
+  if [[ -d challenges ]]; then
+    find challenges ! -type d ! -regex 'challenges/[^/]*/PROMPT[.]md' -delete
+  fi
+  rm -rf spec
+}
+
+prepared=()
+trap 'for path in "${prepared[@]:-}"; do [[ -z $path ]] || (cd "$path" && hide_sources); done' EXIT
+for i in "${!slots[@]}"; do
+  path=${paths[$i]}
+  echo "[race-setup] slot ${slots[$i]}: ${builders[$i]} -> $path" >&2
+  mkdir "$path"
+  prepared+=("$path")
+  git archive "$head" | tar -xf - -C "$path"
+  (cd "$path" && shards install >&2)
+  cp -R "$root/node_modules/" "$path/node_modules"
+  slot=${slots[$i]}
+  start="$(( (slot % 2) * 32 + 2 )) -60 $(( (slot / 2) * 13 + 4 ))"
+  for prompt in "$path"/challenges/*/PROMPT.md; do
+    perl -pi -e "s/\\{\\{START\\}\\}/$start/g" "$prompt"
+    ! grep -q '{{' "$prompt" || fail "unfilled placeholder in $prompt"
+  done
+done
+
+build_lane() (
+  cd "$1"
+  mkdir -p tmp
+  crystal build --no-debug lab/verify.cr -o tmp/lab-verify
+  crystal build --no-debug lab/lint.cr -o tmp/lint
+  hide_sources
+
+  git init -q --template=''
+  git add -- .
+  git -c core.hooksPath=/dev/null -c commit.gpgSign=false -c user.name=Botlab -c user.email=botlab@localhost \
+    commit -qm 'Prepare race lane'
+)
+
+echo "[race-setup] building the verifier and linter in each lane" >&2
+pids=()
+for path in "${paths[@]}"; do
+  build_lane "$path" > "$out/harness-$(basename "$path").log" 2>&1 &
+  pids+=("$!")
+done
+build_failed=0
+for i in "${!pids[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    echo "race-setup: harness build failed in ${paths[$i]}; see $out/harness-$(basename "${paths[$i]}").log" >&2
+    build_failed=1
+  fi
+done
+(( build_failed == 0 )) || exit 1
+trap - EXIT
+
+failed=()
+for i in "${!slots[@]}"; do
+  (cd "${paths[$i]}" && BUILDER="${builders[$i]}" bin/verify tree_farm --check-world --lane "${slots[$i]}" \
+    > "$out/preflight-${slots[$i]}.json" 2> "$out/preflight-${slots[$i]}.log") || failed+=("${slots[$i]}")
+done
+
+lanes_json=$(for i in "${!slots[@]}"; do printf '%s\t%s\t%s\n' "${slots[$i]}" "${builders[$i]}" "${paths[$i]}"; done)
+python3 - "$out" "$run" "$head" "$version" "$race_dir" "${failed[*]:-}" <<PY
+import json, os, re, subprocess, sys, datetime
+out, run, head, version, race_dir, failed = sys.argv[1:7]
+failed = failed.split()
+lanes = []
+for line in """$lanes_json""".strip().splitlines():
+    slot, builder, path = line.split("\t")
+    preflight = {}
+    try:
+        with open(os.path.join(out, f"preflight-{slot}.json")) as handle:
+            preflight = json.loads(handle.readline())
+    except (OSError, ValueError):
+        pass
+    lanes.append({"slot": int(slot), "builder": builder, "path": path, "preflight_ok": slot not in failed and bool(preflight.get("ok")), "preflight": preflight})
+lock = open(os.path.join(lanes[0]["path"], "shard.lock")).read()
+def shard(name):
+    block = re.search(rf"^  {re.escape(name)}:([^\n]*)\n((?:    .*\n?)+)", lock, re.M)
+    if not block:
+        return {}
+    fields = dict(re.findall(r"^    (\w+): (.+)$", block.group(2), re.M))
+    if "Overridden" in block.group(1):
+        fields["overridden"] = True
+    return fields
+core = shard("rosegold")
+facade = shard("rosegold-civmc")
+facade_sha = None
+if facade.get("path"):
+    facade_sha = subprocess.run(["git", "-C", facade["path"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() or None
+    dirty = subprocess.run(["git", "-C", facade["path"], "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+    facade["dirty"] = bool(dirty)
+core_sha = None
+match = re.search(r"commit\.([0-9a-f]+)", core.get("version", ""))
+if match:
+    core_sha = match.group(1)
+manifest = {
+    "run": run,
+    "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    "botlab_sha": head,
+    "minecraft": version,
+    "core": {**core, "sha": core_sha},
+    "facade": {**facade, "sha": facade_sha},
+    "race_dir": race_dir,
+    "lanes": [{k: v for k, v in lane.items() if k != "preflight"} for lane in lanes],
+}
+with open(os.path.join(out, "manifest.json"), "w") as handle:
+    json.dump(manifest, handle, indent=2)
+summary = {"ok": not failed and all(lane["preflight_ok"] for lane in lanes), "manifest": os.path.join(out, "manifest.json"), **manifest,
+           "lanes": [{"slot": l["slot"], "builder": l["builder"], "path": l["path"], "preflight_ok": l["preflight_ok"], "errors": l["preflight"].get("errors", [])} for l in lanes]}
+print(json.dumps(summary))
+sys.exit(0 if summary["ok"] else 1)
+PY
